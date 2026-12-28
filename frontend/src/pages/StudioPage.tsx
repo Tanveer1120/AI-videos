@@ -662,18 +662,38 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               <select
                 value={modelId}
                 onChange={(e) => setModelId(e.target.value)}
-                className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                disabled={models.length === 0}
+                className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2.5 text-sm text-white focus:border-indigo-500 focus:outline-none disabled:opacity-50"
               >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} — {m.available ? 'Ready' : 'Setup Required'} ({m.vramRequirement})
-                  </option>
-                ))}
+                {models.length === 0 ? (
+                  <option value="">Loading models or backend unreachable...</option>
+                ) : (
+                  models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} — {m.available ? 'Ready' : 'Setup Required'} ({m.vramRequirement})
+                    </option>
+                  ))
+                )}
               </select>
               {selectedModel && (
-                <p className="mt-1.5 text-[11px] text-zinc-500">
-                  {selectedModel.license} · {selectedModel.statusMessage}
-                </p>
+                <div className="mt-1.5 space-y-0.5 text-[11px] text-zinc-500">
+                  <div>
+                    {selectedModel.provider} · {selectedModel.license}
+                  </div>
+                  <div>
+                    Modes:{' '}
+                    {[
+                      selectedModel.capabilities.supportsTextToVideo ? 'Text-to-Video' : '',
+                      selectedModel.capabilities.supportsImageToVideo ? 'Image-to-Video' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}{' '}
+                    · Resolutions: {selectedModel.capabilities.resolutions.join(', ').toUpperCase()}
+                  </div>
+                  <div className={selectedModel.available ? 'text-emerald-400' : 'text-amber-400'}>
+                    Status: {selectedModel.statusMessage}
+                  </div>
+                </div>
               )}
             </div>
 

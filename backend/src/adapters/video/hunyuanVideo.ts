@@ -1,6 +1,8 @@
 import { config } from '../../config.js';
 import { ModelCapabilities, VideoModelInfo } from '../../types/index.js';
 import {
+  callHuggingFaceInference,
+  callRunPodServerless,
   callWorkerGenerateEndpoint,
   GenerateClipInput,
   GenerateClipResult,
@@ -12,13 +14,13 @@ import {
 export class HunyuanVideoAdapter implements VideoModelAdapter {
   readonly id = 'hunyuan-video';
   readonly name = 'HunyuanVideo';
-  readonly provider = 'Tencent Open-Weight (Self-Hosted / Worker)';
+  readonly provider = 'Tencent Open-Weight (Worker / RunPod / HuggingFace)';
   readonly license = 'Tencent Hunyuan Community License';
   readonly vramRequirement = '24 GB+ VRAM (CUDA GPU)';
   readonly description =
     'Cinema-grade open-weight foundation model excelling in photorealism, complex lighting, and natural human/environment motion.';
   readonly setupInstructions =
-    'Start the included Python GPU worker (worker/inference_server.py) on a 24GB+ VRAM GPU and set HUNYUAN_API_URL=http://localhost:8001 in .env.';
+    'Set HUNYUAN_API_URL (self-hosted worker), or HUNYUAN_RUNPOD_ENDPOINT_ID + RUNPOD_API_KEY (RunPod Serverless), or HF_TOKEN (Hugging Face Inference) in Environment Variables.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -40,37 +42,69 @@ export class HunyuanVideoAdapter implements VideoModelAdapter {
   };
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
-    if (!config.models.hunyuanApiUrl) {
+    if (config.models.hunyuanRunpodEndpointId && config.models.runpodApiKey) {
       return {
-        available: false,
-        statusMessage: 'Not configured (HUNYUAN_API_URL is empty)',
+        available: true,
+        statusMessage: `RunPod Serverless (${config.models.hunyuanRunpodEndpointId})`,
       };
     }
-    const healthy = await pingHealthEndpoint(
-      config.models.hunyuanApiUrl,
-      config.models.hunyuanApiKey
-    );
+    if (config.models.hunyuanApiUrl) {
+      if (config.models.hunyuanApiUrl.includes('api.runpod.ai/v2/')) {
+        return {
+          available: Boolean(config.models.hunyuanApiKey || config.models.runpodApiKey),
+          statusMessage:
+            config.models.hunyuanApiKey || config.models.runpodApiKey
+              ? 'RunPod Serverless Endpoint Configured'
+              : 'HUNYUAN_API_KEY / RUNPOD_API_KEY missing',
+        };
+      }
+      const healthy = await pingHealthEndpoint(
+        config.models.hunyuanApiUrl,
+        config.models.hunyuanApiKey
+      );
+      return {
+        available: healthy,
+        statusMessage: healthy
+          ? `Connected to ${config.models.hunyuanApiUrl}`
+          : `Worker unreachable at ${config.models.hunyuanApiUrl}`,
+      };
+    }
+    if (config.models.hfToken) {
+      return {
+        available: true,
+        statusMessage: 'Hugging Face Inference Router Ready',
+      };
+    }
     return {
-      available: healthy,
-      statusMessage: healthy
-        ? `Connected to ${config.models.hunyuanApiUrl}`
-        : `Worker unreachable at ${config.models.hunyuanApiUrl}`,
+      available: false,
+      statusMessage: 'Not configured (HUNYUAN_API_URL / RUNPOD_API_KEY / HF_TOKEN empty)',
     };
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    if (!config.models.hunyuanApiUrl) {
-      throw new ModelNotConfiguredError(
+    if (config.models.hunyuanRunpodEndpointId && config.models.runpodApiKey) {
+      return callRunPodServerless(
+        config.models.hunyuanRunpodEndpointId,
+        config.models.runpodApiKey,
         this.id,
-        'HunyuanVideo inference worker is not configured.',
-        this.setupInstructions
+        input
       );
     }
-    return callWorkerGenerateEndpoint(
-      config.models.hunyuanApiUrl,
-      config.models.hunyuanApiKey,
+    if (config.models.hunyuanApiUrl) {
+      return callWorkerGenerateEndpoint(
+        config.models.hunyuanApiUrl,
+        config.models.hunyuanApiKey || config.models.runpodApiKey,
+        this.id,
+        input
+      );
+    }
+    if (config.models.hfToken) {
+      return callHuggingFaceInference('tencent/HunyuanVideo', config.models.hfToken, input);
+    }
+    throw new ModelNotConfiguredError(
       this.id,
-      input
+      'HunyuanVideo inference provider is not configured.',
+      this.setupInstructions
     );
   }
 

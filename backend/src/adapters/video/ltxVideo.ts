@@ -1,6 +1,8 @@
 import { config } from '../../config.js';
 import { ModelCapabilities, VideoModelInfo } from '../../types/index.js';
 import {
+  callHuggingFaceInference,
+  callRunPodServerless,
   callWorkerGenerateEndpoint,
   GenerateClipInput,
   GenerateClipResult,
@@ -12,13 +14,13 @@ import {
 export class LtxVideoAdapter implements VideoModelAdapter {
   readonly id = 'ltx-video';
   readonly name = 'LTX-Video';
-  readonly provider = 'Lightricks Open-Weight (Self-Hosted / Worker)';
+  readonly provider = 'Lightricks Open-Weight (Worker / RunPod / HuggingFace)';
   readonly license = 'LTX-Video Open License';
   readonly vramRequirement = '12–16 GB VRAM (CUDA GPU)';
   readonly description =
     'Fast real-time capable open-weight DiT video model ideal for rapid iteration, stylized scenes, and custom aspect ratios.';
   readonly setupInstructions =
-    'Start the included Python GPU worker (worker/inference_server.py) and set LTX_API_URL=http://localhost:8001 in .env.';
+    'Set LTX_API_URL (self-hosted worker), or LTX_RUNPOD_ENDPOINT_ID + RUNPOD_API_KEY (RunPod Serverless), or HF_TOKEN (Hugging Face Inference) in Environment Variables.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -40,34 +42,66 @@ export class LtxVideoAdapter implements VideoModelAdapter {
   };
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
-    if (!config.models.ltxApiUrl) {
+    if (config.models.ltxRunpodEndpointId && config.models.runpodApiKey) {
       return {
-        available: false,
-        statusMessage: 'Not configured (LTX_API_URL is empty)',
+        available: true,
+        statusMessage: `RunPod Serverless (${config.models.ltxRunpodEndpointId})`,
       };
     }
-    const healthy = await pingHealthEndpoint(config.models.ltxApiUrl, config.models.ltxApiKey);
+    if (config.models.ltxApiUrl) {
+      if (config.models.ltxApiUrl.includes('api.runpod.ai/v2/')) {
+        return {
+          available: Boolean(config.models.ltxApiKey || config.models.runpodApiKey),
+          statusMessage:
+            config.models.ltxApiKey || config.models.runpodApiKey
+              ? 'RunPod Serverless Endpoint Configured'
+              : 'LTX_API_KEY / RUNPOD_API_KEY missing',
+        };
+      }
+      const healthy = await pingHealthEndpoint(config.models.ltxApiUrl, config.models.ltxApiKey);
+      return {
+        available: healthy,
+        statusMessage: healthy
+          ? `Connected to ${config.models.ltxApiUrl}`
+          : `Worker unreachable at ${config.models.ltxApiUrl}`,
+      };
+    }
+    if (config.models.hfToken) {
+      return {
+        available: true,
+        statusMessage: 'Hugging Face Inference Router Ready',
+      };
+    }
     return {
-      available: healthy,
-      statusMessage: healthy
-        ? `Connected to ${config.models.ltxApiUrl}`
-        : `Worker unreachable at ${config.models.ltxApiUrl}`,
+      available: false,
+      statusMessage: 'Not configured (LTX_API_URL / RUNPOD_API_KEY / HF_TOKEN empty)',
     };
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    if (!config.models.ltxApiUrl) {
-      throw new ModelNotConfiguredError(
+    if (config.models.ltxRunpodEndpointId && config.models.runpodApiKey) {
+      return callRunPodServerless(
+        config.models.ltxRunpodEndpointId,
+        config.models.runpodApiKey,
         this.id,
-        'LTX-Video inference worker is not configured.',
-        this.setupInstructions
+        input
       );
     }
-    return callWorkerGenerateEndpoint(
-      config.models.ltxApiUrl,
-      config.models.ltxApiKey,
+    if (config.models.ltxApiUrl) {
+      return callWorkerGenerateEndpoint(
+        config.models.ltxApiUrl,
+        config.models.ltxApiKey || config.models.runpodApiKey,
+        this.id,
+        input
+      );
+    }
+    if (config.models.hfToken) {
+      return callHuggingFaceInference('Lightricks/LTX-Video', config.models.hfToken, input);
+    }
+    throw new ModelNotConfiguredError(
       this.id,
-      input
+      'LTX-Video inference provider is not configured.',
+      this.setupInstructions
     );
   }
 

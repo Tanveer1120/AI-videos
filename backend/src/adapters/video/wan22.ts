@@ -1,6 +1,8 @@
 import { config } from '../../config.js';
 import { ModelCapabilities, VideoModelInfo } from '../../types/index.js';
 import {
+  callHuggingFaceInference,
+  callRunPodServerless,
   callWorkerGenerateEndpoint,
   GenerateClipInput,
   GenerateClipResult,
@@ -12,13 +14,13 @@ import {
 export class Wan22Adapter implements VideoModelAdapter {
   readonly id = 'wan-2.2';
   readonly name = 'Wan 2.2';
-  readonly provider = 'Alibaba Open-Weight (Self-Hosted / Worker)';
+  readonly provider = 'Alibaba Open-Weight (Worker / RunPod / HuggingFace)';
   readonly license = 'Apache 2.0';
   readonly vramRequirement = '16–24 GB VRAM (CUDA GPU)';
   readonly description =
     'High-fidelity open-weight diffusion transformer supporting both Text-to-Video and Image-to-Video with strong motion physics and camera control.';
   readonly setupInstructions =
-    'Start the included Python GPU worker (worker/inference_server.py) on a CUDA machine and set WAN_API_URL=http://localhost:8001 in .env.';
+    'Set WAN_API_URL (self-hosted worker), or WAN_RUNPOD_ENDPOINT_ID + RUNPOD_API_KEY (RunPod Serverless), or HF_TOKEN (Hugging Face Inference) in Vercel/backend Environment Variables.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -40,34 +42,66 @@ export class Wan22Adapter implements VideoModelAdapter {
   };
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
-    if (!config.models.wanApiUrl) {
+    if (config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
       return {
-        available: false,
-        statusMessage: 'Not configured (WAN_API_URL is empty)',
+        available: true,
+        statusMessage: `RunPod Serverless (${config.models.wanRunpodEndpointId})`,
       };
     }
-    const healthy = await pingHealthEndpoint(config.models.wanApiUrl, config.models.wanApiKey);
+    if (config.models.wanApiUrl) {
+      if (config.models.wanApiUrl.includes('api.runpod.ai/v2/')) {
+        return {
+          available: Boolean(config.models.wanApiKey || config.models.runpodApiKey),
+          statusMessage:
+            config.models.wanApiKey || config.models.runpodApiKey
+              ? 'RunPod Serverless Endpoint Configured'
+              : 'WAN_API_KEY / RUNPOD_API_KEY missing',
+        };
+      }
+      const healthy = await pingHealthEndpoint(config.models.wanApiUrl, config.models.wanApiKey);
+      return {
+        available: healthy,
+        statusMessage: healthy
+          ? `Connected to ${config.models.wanApiUrl}`
+          : `Worker unreachable at ${config.models.wanApiUrl}`,
+      };
+    }
+    if (config.models.hfToken) {
+      return {
+        available: true,
+        statusMessage: 'Hugging Face Inference Router Ready',
+      };
+    }
     return {
-      available: healthy,
-      statusMessage: healthy
-        ? `Connected to ${config.models.wanApiUrl}`
-        : `Worker unreachable at ${config.models.wanApiUrl}`,
+      available: false,
+      statusMessage: 'Not configured (WAN_API_URL / RUNPOD_API_KEY / HF_TOKEN empty)',
     };
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    if (!config.models.wanApiUrl) {
-      throw new ModelNotConfiguredError(
+    if (config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
+      return callRunPodServerless(
+        config.models.wanRunpodEndpointId,
+        config.models.runpodApiKey,
         this.id,
-        'Wan 2.2 inference worker is not configured.',
-        this.setupInstructions
+        input
       );
     }
-    return callWorkerGenerateEndpoint(
-      config.models.wanApiUrl,
-      config.models.wanApiKey,
+    if (config.models.wanApiUrl) {
+      return callWorkerGenerateEndpoint(
+        config.models.wanApiUrl,
+        config.models.wanApiKey || config.models.runpodApiKey,
+        this.id,
+        input
+      );
+    }
+    if (config.models.hfToken) {
+      return callHuggingFaceInference('Wan-AI/Wan2.1-T2V-14B', config.models.hfToken, input);
+    }
+    throw new ModelNotConfiguredError(
       this.id,
-      input
+      'Wan 2.2 inference provider is not configured.',
+      this.setupInstructions
     );
   }
 

@@ -84,7 +84,7 @@ export function resolveDimensions(settings: GenerationSettings): { width: number
 export async function pingHealthEndpoint(url: string, apiKey?: string): Promise<boolean> {
   if (!url) return false;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2000);
+  const timer = setTimeout(() => controller.abort(), 2500);
   try {
     const healthUrl = url.replace(/\/+$/, '') + '/health';
     const headers: Record<string, string> = {};
@@ -98,24 +98,161 @@ export async function pingHealthEndpoint(url: string, apiKey?: string): Promise<
   }
 }
 
+async function readRefImageBase64(imagePath?: string | null): Promise<{
+  base64?: string;
+  mime?: string;
+}> {
+  if (!imagePath) return {};
+  const buf = await fs.readFile(imagePath);
+  const ext = path.extname(imagePath).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  return { base64: buf.toString('base64'), mime };
+}
+
+export async function callRunPodServerless(
+  endpointIdOrUrl: string,
+  apiKey: string,
+  modelId: string,
+  input: GenerateClipInput
+): Promise<GenerateClipResult> {
+  const baseUrl = endpointIdOrUrl.startsWith('http')
+    ? endpointIdOrUrl.replace(/\/+$/, '')
+    : `https://api.runpod.ai/v2/${endpointIdOrUrl}`;
+
+  const { width, height } = resolveDimensions(input.settings);
+  const ref = await readRefImageBase64(input.referenceImagePath);
+
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  };
+
+  input.onProgress?.(10);
+
+  const runRes = await fetch(`${baseUrl}/run`, {
+    method: 'POST',
+    headers,
+    signal: input.signal,
+    body: JSON.stringify({
+      input: {
+        model_id: modelId,
+        mode: input.mode,
+        prompt: input.prompt,
+        negative_prompt: input.negativePrompt || '',
+        duration_seconds: input.durationSeconds,
+        width,
+        height,
+        fps: input.settings.fps,
+        seed: input.settings.seed,
+        image_base64: ref.base64,
+      },
+    }),
+  });
+
+  if (!runRes.ok) {
+    throw new Error(`RunPod submit error (${runRes.status}): ${await runRes.text()}`);
+  }
+
+  const runData = (await runRes.json()) as { id: string; status: string };
+  const jobId = runData.id;
+  if (!jobId) throw new Error('RunPod did not return a job ID.');
+
+  const deadline = Date.now() + 10 * 60 * 1000;
+  let pct = 15;
+
+  while (Date.now() < deadline) {
+    if (input.signal?.aborted) throw new Error('Cancelled');
+    await new Promise((r) => setTimeout(r, 3000));
+
+    const statusRes = await fetch(`${baseUrl}/status/${jobId}`, {
+      headers,
+      signal: input.signal,
+    });
+    if (!statusRes.ok) continue;
+
+    const statusData = (await statusRes.json()) as {
+      status: string;
+      error?: string;
+      output?: { video_url?: string; video_base64?: string; seed?: number };
+    };
+
+    if (statusData.status === 'IN_PROGRESS') {
+      pct = Math.min(90, pct + 10);
+      input.onProgress?.(pct);
+    } else if (statusData.status === 'COMPLETED') {
+      const out = statusData.output;
+      if (out?.video_base64) {
+        await fs.writeFile(input.outputPath, Buffer.from(out.video_base64, 'base64'));
+        input.onProgress?.(100);
+        return { outputPath: input.outputPath, seedUsed: out.seed };
+      }
+      if (out?.video_url) {
+        const dl = await fetch(out.video_url, { signal: input.signal });
+        if (!dl.ok) throw new Error(`Failed to download RunPod video: ${dl.status}`);
+        await fs.writeFile(input.outputPath, Buffer.from(await dl.arrayBuffer()));
+        input.onProgress?.(100);
+        return { outputPath: input.outputPath, seedUsed: out.seed };
+      }
+      throw new Error('RunPod job completed without video_url or video_base64.');
+    } else if (statusData.status === 'FAILED' || statusData.status === 'CANCELLED') {
+      throw new Error(statusData.error || `RunPod job ${statusData.status}`);
+    }
+  }
+
+  throw new Error('RunPod generation timed out after 10 minutes.');
+}
+
+export async function callHuggingFaceInference(
+  hfRepoId: string,
+  hfToken: string,
+  input: GenerateClipInput
+): Promise<GenerateClipResult> {
+  const endpoint = `https://router.huggingface.co/hf-inference/models/${hfRepoId}`;
+  const { width, height } = resolveDimensions(input.settings);
+
+  input.onProgress?.(15);
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${hfToken}`,
+      'Content-Type': 'application/json',
+    },
+    signal: input.signal,
+    body: JSON.stringify({
+      inputs: input.prompt,
+      parameters: {
+        negative_prompt: input.negativePrompt || undefined,
+        width,
+        height,
+        num_frames: Math.max(17, Math.min(121, input.durationSeconds * input.settings.fps)),
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`Hugging Face Inference error (${res.status}): ${errText}`);
+  }
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  await fs.writeFile(input.outputPath, buf);
+  input.onProgress?.(100);
+  return { outputPath: input.outputPath, seedUsed: input.settings.seed };
+}
+
 export async function callWorkerGenerateEndpoint(
   baseUrl: string,
   apiKey: string,
   modelId: string,
   input: GenerateClipInput
 ): Promise<GenerateClipResult> {
+  if (baseUrl.includes('api.runpod.ai/v2/')) {
+    return callRunPodServerless(baseUrl, apiKey, modelId, input);
+  }
+
   const endpoint = baseUrl.replace(/\/+$/, '') + '/generate';
   const { width, height } = resolveDimensions(input.settings);
-
-  let referenceImageBase64: string | undefined;
-  let referenceImageMime: string | undefined;
-  if (input.referenceImagePath) {
-    const buf = await fs.readFile(input.referenceImagePath);
-    referenceImageBase64 = buf.toString('base64');
-    const ext = path.extname(input.referenceImagePath).toLowerCase();
-    referenceImageMime =
-      ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-  }
+  const ref = await readRefImageBase64(input.referenceImagePath);
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -150,8 +287,8 @@ export async function callWorkerGenerateEndpoint(
       motion_intensity: input.settings.motionIntensity,
       quality: input.settings.visualQuality || 'standard',
       seed: input.settings.seed,
-      reference_image_base64: referenceImageBase64,
-      reference_image_mime: referenceImageMime,
+      reference_image_base64: ref.base64,
+      reference_image_mime: ref.mime,
     }),
   });
 
