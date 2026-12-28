@@ -4,6 +4,7 @@ import {
   callHuggingFaceInference,
   callRunPodServerless,
   callWorkerGenerateEndpoint,
+  checkRunPodEndpointHealth,
   GenerateClipInput,
   GenerateClipResult,
   ModelNotConfiguredError,
@@ -20,7 +21,7 @@ export class Wan22Adapter implements VideoModelAdapter {
   readonly description =
     'High-fidelity open-weight diffusion transformer supporting both Text-to-Video and Image-to-Video with strong motion physics and camera control.';
   readonly setupInstructions =
-    'Set WAN_API_URL (self-hosted worker), or WAN_RUNPOD_ENDPOINT_ID + RUNPOD_API_KEY (RunPod Serverless), or HF_TOKEN (Hugging Face Inference) in Vercel/backend Environment Variables.';
+    'Set RUNPOD_API_KEY and RUNPOD_ENDPOINT_ID (or WAN_RUNPOD_ENDPOINT_ID) + WAN_MODEL_ID in Vercel/backend Environment Variables, or set WAN_API_URL for a self-hosted worker.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -43,9 +44,25 @@ export class Wan22Adapter implements VideoModelAdapter {
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
     if (config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
+      const health = await checkRunPodEndpointHealth(
+        config.models.wanRunpodEndpointId,
+        config.models.runpodApiKey
+      );
       return {
-        available: true,
-        statusMessage: `RunPod Serverless (${config.models.wanRunpodEndpointId})`,
+        available: health.ok,
+        statusMessage: `${health.statusMessage} · ${config.models.wanModelId}`,
+      };
+    }
+    if (config.models.wanRunpodEndpointId && !config.models.runpodApiKey) {
+      return {
+        available: false,
+        statusMessage: 'RUNPOD_API_KEY is missing',
+      };
+    }
+    if (!config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
+      return {
+        available: false,
+        statusMessage: 'RUNPOD_ENDPOINT_ID is missing',
       };
     }
     if (config.models.wanApiUrl) {
@@ -83,7 +100,7 @@ export class Wan22Adapter implements VideoModelAdapter {
       return callRunPodServerless(
         config.models.wanRunpodEndpointId,
         config.models.runpodApiKey,
-        this.id,
+        config.models.wanModelId,
         input
       );
     }

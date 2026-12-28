@@ -43,7 +43,14 @@ export const config = {
   models: {
     wanApiUrl: (process.env.WAN_API_URL || '').trim(),
     wanApiKey: (process.env.WAN_API_KEY || '').trim(),
-    wanRunpodEndpointId: (process.env.WAN_RUNPOD_ENDPOINT_ID || '').trim(),
+    wanRunpodEndpointId: (
+      process.env.WAN_RUNPOD_ENDPOINT_ID ||
+      process.env.RUNPOD_ENDPOINT_ID ||
+      ''
+    ).trim(),
+    wanModelId: (
+      process.env.WAN_MODEL_ID || 'Wan-AI/Wan2.2-T2V-A14B-Diffusers'
+    ).trim(),
 
     ltxApiUrl: (process.env.LTX_API_URL || '').trim(),
     ltxApiKey: (process.env.LTX_API_KEY || '').trim(),

@@ -109,6 +109,49 @@ async function readRefImageBase64(imagePath?: string | null): Promise<{
   return { base64: buf.toString('base64'), mime };
 }
 
+export async function checkRunPodEndpointHealth(
+  endpointIdOrUrl: string,
+  apiKey: string
+): Promise<{ ok: boolean; statusMessage: string }> {
+  const baseUrl = endpointIdOrUrl.startsWith('http')
+    ? endpointIdOrUrl.replace(/\/+$/, '')
+    : `https://api.runpod.ai/v2/${endpointIdOrUrl}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(`${baseUrl}/health`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, statusMessage: 'Invalid RunPod API key (401/403)' };
+    }
+    if (res.status === 404) {
+      return { ok: false, statusMessage: 'Invalid RunPod Endpoint ID (404)' };
+    }
+    if (!res.ok) {
+      return { ok: false, statusMessage: `RunPod health error (${res.status})` };
+    }
+    const data = (await res.json()) as {
+      workers?: { ready?: number; idle?: number; running?: number; initializing?: number };
+    };
+    const w = data.workers || {};
+    const active = (w.ready || 0) + (w.idle || 0) + (w.running || 0) + (w.initializing || 0);
+    return {
+      ok: true,
+      statusMessage:
+        active > 0
+          ? `RunPod Serverless Ready (${active} worker(s))`
+          : 'RunPod Serverless Configured (auto-scales on job)',
+    };
+  } catch {
+    return { ok: false, statusMessage: 'RunPod API unreachable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function callRunPodServerless(
   endpointIdOrUrl: string,
   apiKey: string,
@@ -150,6 +193,14 @@ export async function callRunPodServerless(
   });
 
   if (!runRes.ok) {
+    if (runRes.status === 401 || runRes.status === 403) {
+      throw new Error('Invalid RunPod API key (401/403). Verify RUNPOD_API_KEY.');
+    }
+    if (runRes.status === 404) {
+      throw new Error(
+        'Invalid RunPod Endpoint ID (404). Verify RUNPOD_ENDPOINT_ID / WAN_RUNPOD_ENDPOINT_ID.'
+      );
+    }
     throw new Error(`RunPod submit error (${runRes.status}): ${await runRes.text()}`);
   }
 
