@@ -9,6 +9,20 @@ import {
   VideoModelInfo,
 } from '../types';
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export function resolveMediaUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (/^https?:\/\//i.test(url)) return url;
+  return `${API_BASE}${url.startsWith('/') ? url : `/${url}`}`;
+}
+
 async function requestJson<T>(
   url: string,
   init?: RequestInit,
@@ -18,7 +32,7 @@ async function requestJson<T>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(url, {
+    const res = await fetch(resolveApiUrl(url), {
       ...init,
       signal: init?.signal ?? controller.signal,
     });
@@ -86,7 +100,7 @@ export const api = {
   uploadImage: async (file: File) => {
     const fd = new FormData();
     fd.append('image', file);
-    const res = await fetch('/api/uploads/image', { method: 'POST', body: fd });
+    const res = await fetch(resolveApiUrl('/api/uploads/image'), { method: 'POST', body: fd });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Image upload failed');
     return data as { filename: string; url: string; size: number };
@@ -96,7 +110,7 @@ export const api = {
     const fd = new FormData();
     fd.append('audio', file);
     if (projectId) fd.append('projectId', projectId);
-    const res = await fetch('/api/uploads/audio', { method: 'POST', body: fd });
+    const res = await fetch(resolveApiUrl('/api/uploads/audio'), { method: 'POST', body: fd });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Audio upload failed');
     return data as { filename: string; url: string; size: number };

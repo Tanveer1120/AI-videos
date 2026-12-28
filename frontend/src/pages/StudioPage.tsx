@@ -15,7 +15,7 @@ import {
   Upload,
   Wand2,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, resolveApiUrl, resolveMediaUrl } from '../api/client';
 import {
   AspectRatio,
   AudioCapabilities,
@@ -198,7 +198,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
 
     let closed = false;
-    const es = new EventSource(`/api/projects/${activeProject.id}/stream`);
+    const es = new EventSource(resolveApiUrl(`/api/projects/${activeProject.id}/stream`));
     es.onmessage = (evt) => {
       try {
         const data = JSON.parse(evt.data) as {
@@ -244,7 +244,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     try {
       const res = await api.uploadImage(file);
       setUploadedImageFilename(res.filename);
-      setImagePreviewUrl(res.url);
+      setImagePreviewUrl(resolveMediaUrl(res.url));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Image upload failed');
     } finally {
@@ -1024,7 +1024,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 )}
                 {activeProject.outputVideoUrl && (
                   <a
-                    href={`/api/projects/${activeProject.id}/download`}
+                    href={resolveApiUrl(`/api/projects/${activeProject.id}/download`)}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
                   >
                     <Download className="h-4 w-4" /> Download MP4
@@ -1043,7 +1043,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             {activeProject.outputVideoUrl && (
               <div className="overflow-hidden rounded-xl border border-white/10 bg-black">
                 <video
-                  src={activeProject.outputVideoUrl}
+                  src={resolveMediaUrl(activeProject.outputVideoUrl)}
                   controls
                   className="max-h-[540px] w-full"
                 />
