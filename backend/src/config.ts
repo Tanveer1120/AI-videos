@@ -24,6 +24,7 @@ export const config = {
   port: Number(process.env.PORT || 4000),
   nodeEnv: process.env.NODE_ENV || 'development',
   isVercel,
+  allowPaidGpu: process.env.ALLOW_PAID_GPU === 'true',
   corsOrigin: process.env.CORS_ORIGIN || '*',
   maxConcurrentGpuJobs: Math.max(1, Number(process.env.MAX_CONCURRENT_GPU_JOBS || 1)),
   storage: {
@@ -41,6 +42,10 @@ export const config = {
     maxAudioBytes: 50 * 1024 * 1024,
   },
   models: {
+    wanZeroGpuSpaceUrl: (process.env.WAN_ZERO_GPU_SPACE_URL || '').trim(),
+    ltxZeroGpuSpaceUrl: (process.env.LTX_ZERO_GPU_SPACE_URL || '').trim(),
+    hunyuanZeroGpuSpaceUrl: (process.env.HUNYUAN_ZERO_GPU_SPACE_URL || '').trim(),
+
     wanApiUrl: (process.env.WAN_API_URL || '').trim(),
     wanApiKey: (process.env.WAN_API_KEY || '').trim(),
     wanRunpodEndpointId: (
@@ -49,7 +54,7 @@ export const config = {
       ''
     ).trim(),
     wanModelId: (
-      process.env.WAN_MODEL_ID || 'Wan-AI/Wan2.2-T2V-A14B-Diffusers'
+      process.env.WAN_MODEL_ID || 'Wan-AI/Wan2.2-TI2V-5B-Diffusers'
     ).trim(),
 
     ltxApiUrl: (process.env.LTX_API_URL || '').trim(),

@@ -29,6 +29,7 @@ export interface VideoModelInfo {
   license: string;
   vramRequirement: string;
   description: string;
+  limitations?: string;
   available: boolean;
   statusMessage: string;
   setupInstructions: string;

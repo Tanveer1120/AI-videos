@@ -693,6 +693,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   <div className={selectedModel.available ? 'text-emerald-400' : 'text-amber-400'}>
                     Status: {selectedModel.statusMessage}
                   </div>
+                  {selectedModel.limitations && (
+                    <div className="text-zinc-500">Limits: {selectedModel.limitations}</div>
+                  )}
                 </div>
               )}
             </div>

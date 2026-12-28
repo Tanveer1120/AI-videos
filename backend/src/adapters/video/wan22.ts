@@ -1,6 +1,7 @@
 import { config } from '../../config.js';
 import { ModelCapabilities, VideoModelInfo } from '../../types/index.js';
 import {
+  callGradioSpaceEndpoint,
   callHuggingFaceInference,
   callRunPodServerless,
   callWorkerGenerateEndpoint,
@@ -14,14 +15,16 @@ import {
 
 export class Wan22Adapter implements VideoModelAdapter {
   readonly id = 'wan-2.2';
-  readonly name = 'Wan 2.2';
-  readonly provider = 'Alibaba Open-Weight (Worker / RunPod / HuggingFace)';
+  readonly name = 'Wan 2.2 (TI2V-5B)';
+  readonly provider = 'Alibaba Open-Weight (Free ZeroGPU Space / HF Inference / Self-Hosted)';
   readonly license = 'Apache 2.0';
-  readonly vramRequirement = '16–24 GB VRAM (CUDA GPU)';
+  readonly vramRequirement = 'ZeroGPU 48GB (Free Tier) or 24GB Local CUDA';
   readonly description =
-    'High-fidelity open-weight diffusion transformer supporting both Text-to-Video and Image-to-Video with strong motion physics and camera control.';
+    'Wan 2.2 TI2V-5B supports both Text-to-Video and Image-to-Video within Hugging Face ZeroGPU 48GB VRAM limits.';
+  readonly limitations =
+    'Free ZeroGPU tier: ~2–5 min GPU quota/day, max 60s execution per clip (480p/720p).';
   readonly setupInstructions =
-    'Set RUNPOD_API_KEY and RUNPOD_ENDPOINT_ID (or WAN_RUNPOD_ENDPOINT_ID) + WAN_MODEL_ID in Vercel/backend Environment Variables, or set WAN_API_URL for a self-hosted worker.';
+    'Free setup: Deploy hf_space/ to a Hugging Face ZeroGPU Space and set WAN_ZERO_GPU_SPACE_URL (plus optional free HF_TOKEN) in Environment Variables.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -43,38 +46,19 @@ export class Wan22Adapter implements VideoModelAdapter {
   };
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
-    if (config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
-      const health = await checkRunPodEndpointHealth(
-        config.models.wanRunpodEndpointId,
-        config.models.runpodApiKey
-      );
+    if (config.models.wanZeroGpuSpaceUrl) {
       return {
-        available: health.ok,
-        statusMessage: `${health.statusMessage} · ${config.models.wanModelId}`,
+        available: true,
+        statusMessage: `Free ZeroGPU Space (${config.models.wanZeroGpuSpaceUrl})`,
       };
     }
-    if (config.models.wanRunpodEndpointId && !config.models.runpodApiKey) {
+    if (config.models.hfToken) {
       return {
-        available: false,
-        statusMessage: 'RUNPOD_API_KEY is missing',
-      };
-    }
-    if (!config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
-      return {
-        available: false,
-        statusMessage: 'RUNPOD_ENDPOINT_ID is missing',
+        available: true,
+        statusMessage: 'Free Hugging Face Inference Router Ready',
       };
     }
     if (config.models.wanApiUrl) {
-      if (config.models.wanApiUrl.includes('api.runpod.ai/v2/')) {
-        return {
-          available: Boolean(config.models.wanApiKey || config.models.runpodApiKey),
-          statusMessage:
-            config.models.wanApiKey || config.models.runpodApiKey
-              ? 'RunPod Serverless Endpoint Configured'
-              : 'WAN_API_KEY / RUNPOD_API_KEY missing',
-        };
-      }
       const healthy = await pingHealthEndpoint(config.models.wanApiUrl, config.models.wanApiKey);
       return {
         available: healthy,
@@ -83,20 +67,49 @@ export class Wan22Adapter implements VideoModelAdapter {
           : `Worker unreachable at ${config.models.wanApiUrl}`,
       };
     }
-    if (config.models.hfToken) {
+    if (config.allowPaidGpu && config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
+      const health = await checkRunPodEndpointHealth(
+        config.models.wanRunpodEndpointId,
+        config.models.runpodApiKey
+      );
       return {
-        available: true,
-        statusMessage: 'Hugging Face Inference Router Ready',
+        available: health.ok,
+        statusMessage: `${health.statusMessage} (Paid RunPod Enabled)`,
+      };
+    }
+    if (!config.allowPaidGpu && config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
+      return {
+        available: false,
+        statusMessage: 'Paid RunPod blocked by cost protection (set ALLOW_PAID_GPU=true to enable)',
       };
     }
     return {
       available: false,
-      statusMessage: 'Not configured (WAN_API_URL / RUNPOD_API_KEY / HF_TOKEN empty)',
+      statusMessage: 'Not configured (set WAN_ZERO_GPU_SPACE_URL or HF_TOKEN for free GPU)',
     };
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    if (config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
+    if (config.models.wanZeroGpuSpaceUrl) {
+      return callGradioSpaceEndpoint(
+        config.models.wanZeroGpuSpaceUrl,
+        config.models.hfToken,
+        config.models.wanModelId,
+        input
+      );
+    }
+    if (config.models.hfToken) {
+      return callHuggingFaceInference('Wan-AI/Wan2.1-T2V-14B', config.models.hfToken, input);
+    }
+    if (config.models.wanApiUrl) {
+      return callWorkerGenerateEndpoint(
+        config.models.wanApiUrl,
+        config.models.wanApiKey,
+        this.id,
+        input
+      );
+    }
+    if (config.allowPaidGpu && config.models.wanRunpodEndpointId && config.models.runpodApiKey) {
       return callRunPodServerless(
         config.models.wanRunpodEndpointId,
         config.models.runpodApiKey,
@@ -104,20 +117,9 @@ export class Wan22Adapter implements VideoModelAdapter {
         input
       );
     }
-    if (config.models.wanApiUrl) {
-      return callWorkerGenerateEndpoint(
-        config.models.wanApiUrl,
-        config.models.wanApiKey || config.models.runpodApiKey,
-        this.id,
-        input
-      );
-    }
-    if (config.models.hfToken) {
-      return callHuggingFaceInference('Wan-AI/Wan2.1-T2V-14B', config.models.hfToken, input);
-    }
     throw new ModelNotConfiguredError(
       this.id,
-      'Wan 2.2 inference provider is not configured.',
+      'Wan 2.2 free inference provider is not configured.',
       this.setupInstructions
     );
   }
@@ -131,6 +133,7 @@ export class Wan22Adapter implements VideoModelAdapter {
       license: this.license,
       vramRequirement: this.vramRequirement,
       description: this.description,
+      limitations: this.limitations,
       available: status.available,
       statusMessage: status.statusMessage,
       setupInstructions: this.setupInstructions,

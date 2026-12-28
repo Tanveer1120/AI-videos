@@ -1,9 +1,11 @@
 import { config } from '../../config.js';
 import { ModelCapabilities, VideoModelInfo } from '../../types/index.js';
 import {
+  callGradioSpaceEndpoint,
   callHuggingFaceInference,
   callRunPodServerless,
   callWorkerGenerateEndpoint,
+  checkRunPodEndpointHealth,
   GenerateClipInput,
   GenerateClipResult,
   ModelNotConfiguredError,
@@ -14,13 +16,15 @@ import {
 export class HunyuanVideoAdapter implements VideoModelAdapter {
   readonly id = 'hunyuan-video';
   readonly name = 'HunyuanVideo';
-  readonly provider = 'Tencent Open-Weight (Worker / RunPod / HuggingFace)';
+  readonly provider = 'Tencent Open-Weight (Free ZeroGPU Space / HF Inference / Self-Hosted)';
   readonly license = 'Tencent Hunyuan Community License';
-  readonly vramRequirement = '24 GB+ VRAM (CUDA GPU)';
+  readonly vramRequirement = 'ZeroGPU 48GB+ or 24GB+ Local CUDA';
   readonly description =
     'Cinema-grade open-weight foundation model excelling in photorealism, complex lighting, and natural human/environment motion.';
+  readonly limitations =
+    'Heavy 13B model: slower on free ZeroGPU (may hit 60s timeout at high resolutions; 480p/720p recommended).';
   readonly setupInstructions =
-    'Set HUNYUAN_API_URL (self-hosted worker), or HUNYUAN_RUNPOD_ENDPOINT_ID + RUNPOD_API_KEY (RunPod Serverless), or HF_TOKEN (Hugging Face Inference) in Environment Variables.';
+    'Set HUNYUAN_ZERO_GPU_SPACE_URL or HF_TOKEN (free tier), or HUNYUAN_API_URL for a self-hosted GPU worker.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -42,22 +46,19 @@ export class HunyuanVideoAdapter implements VideoModelAdapter {
   };
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
-    if (config.models.hunyuanRunpodEndpointId && config.models.runpodApiKey) {
+    if (config.models.hunyuanZeroGpuSpaceUrl) {
       return {
         available: true,
-        statusMessage: `RunPod Serverless (${config.models.hunyuanRunpodEndpointId})`,
+        statusMessage: `Free ZeroGPU Space (${config.models.hunyuanZeroGpuSpaceUrl})`,
+      };
+    }
+    if (config.models.hfToken) {
+      return {
+        available: true,
+        statusMessage: 'Free Hugging Face Inference Router Ready',
       };
     }
     if (config.models.hunyuanApiUrl) {
-      if (config.models.hunyuanApiUrl.includes('api.runpod.ai/v2/')) {
-        return {
-          available: Boolean(config.models.hunyuanApiKey || config.models.runpodApiKey),
-          statusMessage:
-            config.models.hunyuanApiKey || config.models.runpodApiKey
-              ? 'RunPod Serverless Endpoint Configured'
-              : 'HUNYUAN_API_KEY / RUNPOD_API_KEY missing',
-        };
-      }
       const healthy = await pingHealthEndpoint(
         config.models.hunyuanApiUrl,
         config.models.hunyuanApiKey
@@ -69,20 +70,51 @@ export class HunyuanVideoAdapter implements VideoModelAdapter {
           : `Worker unreachable at ${config.models.hunyuanApiUrl}`,
       };
     }
-    if (config.models.hfToken) {
+    if (
+      config.allowPaidGpu &&
+      config.models.hunyuanRunpodEndpointId &&
+      config.models.runpodApiKey
+    ) {
+      const health = await checkRunPodEndpointHealth(
+        config.models.hunyuanRunpodEndpointId,
+        config.models.runpodApiKey
+      );
       return {
-        available: true,
-        statusMessage: 'Hugging Face Inference Router Ready',
+        available: health.ok,
+        statusMessage: `${health.statusMessage} (Paid RunPod Enabled)`,
       };
     }
     return {
       available: false,
-      statusMessage: 'Not configured (HUNYUAN_API_URL / RUNPOD_API_KEY / HF_TOKEN empty)',
+      statusMessage: 'Not configured (set HUNYUAN_ZERO_GPU_SPACE_URL or HF_TOKEN for free GPU)',
     };
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    if (config.models.hunyuanRunpodEndpointId && config.models.runpodApiKey) {
+    if (config.models.hunyuanZeroGpuSpaceUrl) {
+      return callGradioSpaceEndpoint(
+        config.models.hunyuanZeroGpuSpaceUrl,
+        config.models.hfToken,
+        'tencent/HunyuanVideo',
+        input
+      );
+    }
+    if (config.models.hfToken) {
+      return callHuggingFaceInference('tencent/HunyuanVideo', config.models.hfToken, input);
+    }
+    if (config.models.hunyuanApiUrl) {
+      return callWorkerGenerateEndpoint(
+        config.models.hunyuanApiUrl,
+        config.models.hunyuanApiKey,
+        this.id,
+        input
+      );
+    }
+    if (
+      config.allowPaidGpu &&
+      config.models.hunyuanRunpodEndpointId &&
+      config.models.runpodApiKey
+    ) {
       return callRunPodServerless(
         config.models.hunyuanRunpodEndpointId,
         config.models.runpodApiKey,
@@ -90,20 +122,9 @@ export class HunyuanVideoAdapter implements VideoModelAdapter {
         input
       );
     }
-    if (config.models.hunyuanApiUrl) {
-      return callWorkerGenerateEndpoint(
-        config.models.hunyuanApiUrl,
-        config.models.hunyuanApiKey || config.models.runpodApiKey,
-        this.id,
-        input
-      );
-    }
-    if (config.models.hfToken) {
-      return callHuggingFaceInference('tencent/HunyuanVideo', config.models.hfToken, input);
-    }
     throw new ModelNotConfiguredError(
       this.id,
-      'HunyuanVideo inference provider is not configured.',
+      'HunyuanVideo free inference provider is not configured.',
       this.setupInstructions
     );
   }
@@ -117,6 +138,7 @@ export class HunyuanVideoAdapter implements VideoModelAdapter {
       license: this.license,
       vramRequirement: this.vramRequirement,
       description: this.description,
+      limitations: this.limitations,
       available: status.available,
       statusMessage: status.statusMessage,
       setupInstructions: this.setupInstructions,

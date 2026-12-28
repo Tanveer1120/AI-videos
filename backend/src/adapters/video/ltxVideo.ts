@@ -1,9 +1,11 @@
 import { config } from '../../config.js';
 import { ModelCapabilities, VideoModelInfo } from '../../types/index.js';
 import {
+  callGradioSpaceEndpoint,
   callHuggingFaceInference,
   callRunPodServerless,
   callWorkerGenerateEndpoint,
+  checkRunPodEndpointHealth,
   GenerateClipInput,
   GenerateClipResult,
   ModelNotConfiguredError,
@@ -14,13 +16,15 @@ import {
 export class LtxVideoAdapter implements VideoModelAdapter {
   readonly id = 'ltx-video';
   readonly name = 'LTX-Video';
-  readonly provider = 'Lightricks Open-Weight (Worker / RunPod / HuggingFace)';
+  readonly provider = 'Lightricks Open-Weight (Free ZeroGPU Space / HF Inference / Self-Hosted)';
   readonly license = 'LTX-Video Open License';
-  readonly vramRequirement = '12–16 GB VRAM (CUDA GPU)';
+  readonly vramRequirement = 'ZeroGPU 48GB (Free Tier) or 12–16GB Local CUDA';
   readonly description =
-    'Fast real-time capable open-weight DiT video model ideal for rapid iteration, stylized scenes, and custom aspect ratios.';
+    'Fast real-time capable open-weight DiT video model ideal for free ZeroGPU generation, rapid iteration, and custom aspect ratios.';
+  readonly limitations =
+    'Free ZeroGPU tier: ~2–5 min GPU quota/day, max 60s execution per clip (480p/720p).';
   readonly setupInstructions =
-    'Set LTX_API_URL (self-hosted worker), or LTX_RUNPOD_ENDPOINT_ID + RUNPOD_API_KEY (RunPod Serverless), or HF_TOKEN (Hugging Face Inference) in Environment Variables.';
+    'Free setup: Deploy hf_space/ to a Hugging Face ZeroGPU Space and set LTX_ZERO_GPU_SPACE_URL (plus optional free HF_TOKEN) in Environment Variables.';
 
   readonly capabilities: ModelCapabilities = {
     supportsTextToVideo: true,
@@ -42,22 +46,19 @@ export class LtxVideoAdapter implements VideoModelAdapter {
   };
 
   async checkAvailability(): Promise<{ available: boolean; statusMessage: string }> {
-    if (config.models.ltxRunpodEndpointId && config.models.runpodApiKey) {
+    if (config.models.ltxZeroGpuSpaceUrl) {
       return {
         available: true,
-        statusMessage: `RunPod Serverless (${config.models.ltxRunpodEndpointId})`,
+        statusMessage: `Free ZeroGPU Space (${config.models.ltxZeroGpuSpaceUrl})`,
+      };
+    }
+    if (config.models.hfToken) {
+      return {
+        available: true,
+        statusMessage: 'Free Hugging Face Inference Router Ready',
       };
     }
     if (config.models.ltxApiUrl) {
-      if (config.models.ltxApiUrl.includes('api.runpod.ai/v2/')) {
-        return {
-          available: Boolean(config.models.ltxApiKey || config.models.runpodApiKey),
-          statusMessage:
-            config.models.ltxApiKey || config.models.runpodApiKey
-              ? 'RunPod Serverless Endpoint Configured'
-              : 'LTX_API_KEY / RUNPOD_API_KEY missing',
-        };
-      }
       const healthy = await pingHealthEndpoint(config.models.ltxApiUrl, config.models.ltxApiKey);
       return {
         available: healthy,
@@ -66,20 +67,43 @@ export class LtxVideoAdapter implements VideoModelAdapter {
           : `Worker unreachable at ${config.models.ltxApiUrl}`,
       };
     }
-    if (config.models.hfToken) {
+    if (config.allowPaidGpu && config.models.ltxRunpodEndpointId && config.models.runpodApiKey) {
+      const health = await checkRunPodEndpointHealth(
+        config.models.ltxRunpodEndpointId,
+        config.models.runpodApiKey
+      );
       return {
-        available: true,
-        statusMessage: 'Hugging Face Inference Router Ready',
+        available: health.ok,
+        statusMessage: `${health.statusMessage} (Paid RunPod Enabled)`,
       };
     }
     return {
       available: false,
-      statusMessage: 'Not configured (LTX_API_URL / RUNPOD_API_KEY / HF_TOKEN empty)',
+      statusMessage: 'Not configured (set LTX_ZERO_GPU_SPACE_URL or HF_TOKEN for free GPU)',
     };
   }
 
   async generateClip(input: GenerateClipInput): Promise<GenerateClipResult> {
-    if (config.models.ltxRunpodEndpointId && config.models.runpodApiKey) {
+    if (config.models.ltxZeroGpuSpaceUrl) {
+      return callGradioSpaceEndpoint(
+        config.models.ltxZeroGpuSpaceUrl,
+        config.models.hfToken,
+        'Lightricks/LTX-Video',
+        input
+      );
+    }
+    if (config.models.hfToken) {
+      return callHuggingFaceInference('Lightricks/LTX-Video', config.models.hfToken, input);
+    }
+    if (config.models.ltxApiUrl) {
+      return callWorkerGenerateEndpoint(
+        config.models.ltxApiUrl,
+        config.models.ltxApiKey,
+        this.id,
+        input
+      );
+    }
+    if (config.allowPaidGpu && config.models.ltxRunpodEndpointId && config.models.runpodApiKey) {
       return callRunPodServerless(
         config.models.ltxRunpodEndpointId,
         config.models.runpodApiKey,
@@ -87,20 +111,9 @@ export class LtxVideoAdapter implements VideoModelAdapter {
         input
       );
     }
-    if (config.models.ltxApiUrl) {
-      return callWorkerGenerateEndpoint(
-        config.models.ltxApiUrl,
-        config.models.ltxApiKey || config.models.runpodApiKey,
-        this.id,
-        input
-      );
-    }
-    if (config.models.hfToken) {
-      return callHuggingFaceInference('Lightricks/LTX-Video', config.models.hfToken, input);
-    }
     throw new ModelNotConfiguredError(
       this.id,
-      'LTX-Video inference provider is not configured.',
+      'LTX-Video free inference provider is not configured.',
       this.setupInstructions
     );
   }
@@ -114,6 +127,7 @@ export class LtxVideoAdapter implements VideoModelAdapter {
       license: this.license,
       vramRequirement: this.vramRequirement,
       description: this.description,
+      limitations: this.limitations,
       available: status.available,
       statusMessage: status.statusMessage,
       setupInstructions: this.setupInstructions,

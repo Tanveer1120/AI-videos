@@ -37,6 +37,26 @@ export interface GenerateClipResult {
   seedUsed?: number;
 }
 
+export class FreeQuotaExhaustedError extends Error {
+  public readonly code = 'FREE_QUOTA_EXHAUSTED';
+
+  constructor(message = 'Free GPU generation quota exhausted. Please try again later.') {
+    super(message);
+    this.name = 'FreeQuotaExhaustedError';
+  }
+}
+
+function isQuotaExhaustedText(status: number, text: string): boolean {
+  if (status === 429) return true;
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('exceeded your gpu') ||
+    lower.includes('zerogpu')
+  );
+}
+
 export interface VideoModelAdapter {
   readonly id: string;
   readonly name: string;
@@ -44,6 +64,7 @@ export interface VideoModelAdapter {
   readonly license: string;
   readonly vramRequirement: string;
   readonly description: string;
+  readonly limitations?: string;
   readonly setupInstructions: string;
   readonly capabilities: ModelCapabilities;
 
@@ -282,11 +303,132 @@ export async function callHuggingFaceInference(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
+    if (isQuotaExhaustedText(res.status, errText)) {
+      throw new FreeQuotaExhaustedError();
+    }
     throw new Error(`Hugging Face Inference error (${res.status}): ${errText}`);
   }
 
   const buf = Buffer.from(await res.arrayBuffer());
   await fs.writeFile(input.outputPath, buf);
+  input.onProgress?.(100);
+  return { outputPath: input.outputPath, seedUsed: input.settings.seed };
+}
+
+/**
+ * Calls a free Hugging Face ZeroGPU Gradio Space via the Gradio v5 HTTP API:
+ *   POST {spaceUrl}/gradio_api/call/{apiName}
+ *   GET  {spaceUrl}/gradio_api/call/{apiName}/{eventId}
+ */
+export async function callGradioSpaceEndpoint(
+  spaceUrl: string,
+  hfToken: string,
+  modelId: string,
+  input: GenerateClipInput,
+  apiName = 'generate'
+): Promise<GenerateClipResult> {
+  const base = spaceUrl.replace(/\/+$/, '');
+  const { width, height } = resolveDimensions(input.settings);
+  const ref = await readRefImageBase64(input.referenceImagePath);
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (hfToken) {
+    headers.Authorization = `Bearer ${hfToken}`;
+  }
+
+  input.onProgress?.(10);
+
+  const refPayload = ref.base64
+    ? { url: `data:${ref.mime || 'image/png'};base64,${ref.base64}` }
+    : null;
+
+  const submitRes = await fetch(`${base}/gradio_api/call/${apiName}`, {
+    method: 'POST',
+    headers,
+    signal: input.signal,
+    body: JSON.stringify({
+      data: [
+        modelId,
+        input.prompt,
+        input.negativePrompt || '',
+        input.durationSeconds,
+        width,
+        height,
+        input.settings.fps,
+        input.settings.seed ?? -1,
+        refPayload,
+      ],
+    }),
+  });
+
+  if (!submitRes.ok) {
+    const errText = await submitRes.text().catch(() => submitRes.statusText);
+    if (isQuotaExhaustedText(submitRes.status, errText)) {
+      throw new FreeQuotaExhaustedError();
+    }
+    throw new Error(`ZeroGPU Space error (${submitRes.status}): ${errText}`);
+  }
+
+  const submitData = (await submitRes.json()) as { event_id?: string };
+  const eventId = submitData.event_id;
+  if (!eventId) {
+    throw new Error('ZeroGPU Space did not return an event_id.');
+  }
+
+  input.onProgress?.(25);
+
+  const streamRes = await fetch(`${base}/gradio_api/call/${apiName}/${eventId}`, {
+    headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
+    signal: input.signal,
+  });
+
+  if (!streamRes.ok) {
+    const errText = await streamRes.text().catch(() => streamRes.statusText);
+    if (isQuotaExhaustedText(streamRes.status, errText)) {
+      throw new FreeQuotaExhaustedError();
+    }
+    throw new Error(`ZeroGPU stream error (${streamRes.status}): ${errText}`);
+  }
+
+  const sseText = await streamRes.text();
+  if (sseText.includes('event: error')) {
+    if (isQuotaExhaustedText(429, sseText)) {
+      throw new FreeQuotaExhaustedError();
+    }
+    throw new Error(`ZeroGPU Space failed: ${sseText}`);
+  }
+
+  const dataMatch = sseText.match(/event:\s*complete[\s\S]*?data:\s*(\[[\s\S]*?\])\s*(?:\n|$)/);
+  if (!dataMatch) {
+    throw new Error('ZeroGPU Space finished without returning a video output.');
+  }
+
+  const parsed = JSON.parse(dataMatch[1]) as Array<
+    string | { url?: string; video?: { url?: string } }
+  >;
+  const first = parsed[0];
+  const videoUrl =
+    typeof first === 'string' ? first : first?.url || first?.video?.url || '';
+
+  if (!videoUrl) {
+    throw new Error('ZeroGPU Space returned an empty video URL.');
+  }
+
+  const resolvedUrl = videoUrl.startsWith('http')
+    ? videoUrl
+    : `${base}${videoUrl.startsWith('/') ? '' : '/'}${videoUrl}`;
+
+  const dl = await fetch(resolvedUrl, {
+    headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
+    signal: input.signal,
+  });
+  if (!dl.ok) {
+    throw new Error(`Failed to download video from ZeroGPU Space (${dl.status})`);
+  }
+
+  await fs.writeFile(input.outputPath, Buffer.from(await dl.arrayBuffer()));
   input.onProgress?.(100);
   return { outputPath: input.outputPath, seedUsed: input.settings.seed };
 }
